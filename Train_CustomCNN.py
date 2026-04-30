@@ -61,7 +61,7 @@ DATA_DIR = "./new_data"
 train_dir = DATA_DIR + "/train"
 valid_dir = DATA_DIR + "/val"
 test_dir = DATA_DIR + "/test"
-diseases = os.listdir(train_dir)
+diseases = sorted([d for d in os.listdir(train_dir) if not d.startswith('.')])
 
 
 # In[ ]:
@@ -84,7 +84,7 @@ MODEL_NAME = "SOTA_CustomCNN"
 
 
 # increase this as classes increases
-NUM_CLASSES = 115
+NUM_CLASSES = len(diseases)
 
 
 NUM_WORKERS = 6

@@ -35,7 +35,7 @@ def parse_args():
 
 def load_config(config_path: Path):
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    return config.get("merge_into", {}), set(config.get("drop_classes", []))
+    return config.get("merge_into", {}), set(config.get("drop_classes", [])), set(config.get("keep_classes", []))
 
 
 def unique_destination_name(destination_dir: Path, source_name: str, file_name: str):
@@ -58,7 +58,7 @@ def main():
     if not config_path.exists():
         raise FileNotFoundError(f"Curation config not found: {config_path}")
 
-    merge_into, drop_classes = load_config(config_path)
+    merge_into, drop_classes, keep_classes = load_config(config_path)
 
     if output_dir.exists() and not args.dry_run:
         if not args.overwrite:
@@ -83,6 +83,9 @@ def main():
         if path.is_dir() and not path.name.startswith(".")
     ):
         source_name = class_dir.name
+        if keep_classes and source_name not in keep_classes:
+            summary["dropped_classes"].append(source_name)
+            continue
         if source_name in drop_classes:
             summary["dropped_classes"].append(source_name)
             continue
