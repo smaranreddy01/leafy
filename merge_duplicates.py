@@ -120,7 +120,7 @@ def main():
 
     if not args.dry_run:
         print(f"\n  ✅ Done! Now re-run data splitting:")
-        print(f"     python prepare_data.py --source-data-dir {data_dir} --output-dir ./new_data --min-images-per-class 50")
+        print(f"     python data_preparation/prepare_dataset.py --source-data-dir {data_dir} --output-dir ./new_data --min-images-per-class 50")
 
 
 if __name__ == "__main__":

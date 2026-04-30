@@ -83,7 +83,8 @@ def main():
         if path.is_dir() and not path.name.startswith(".")
     ):
         source_name = class_dir.name
-        if keep_classes and source_name not in keep_classes:
+        target_name_for_filter = merge_into.get(source_name, source_name)
+        if keep_classes and source_name not in keep_classes and target_name_for_filter not in keep_classes:
             summary["dropped_classes"].append(source_name)
             continue
         if source_name in drop_classes:

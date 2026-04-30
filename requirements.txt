@@ -13,3 +13,4 @@ tensorboard
 torch-lr-finder
 onnx
 onnxscript
+scipy

@@ -120,7 +120,8 @@ def main():
             random_state=args.seed,
         )
 
-        relative_test_ratio = args.val_ratio / (1.0 - args.train_ratio)
+        # test_ratio relative to the val_test pool
+        relative_test_ratio = test_ratio / (1.0 - args.train_ratio)
         if len(val_test_images) < 2:
             val_images = []
             test_images = []

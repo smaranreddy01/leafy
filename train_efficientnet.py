@@ -781,7 +781,7 @@ def create_dataloaders(
         shuffle=(sampler is None),
         num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=(num_workers > 0),
         drop_last=True,
     )
     val_loader = DataLoader(
@@ -790,7 +790,7 @@ def create_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=(num_workers > 0),
     )
 
     sizes = {"train": len(train_dataset), "val": len(val_dataset)}
@@ -819,7 +819,7 @@ def create_train_eval_loader(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=(num_workers > 0),
     )
     return train_eval_loader, len(train_eval_dataset)
 
@@ -1143,7 +1143,7 @@ def run_lr_finder(
         gradients = np.gradient(smoothed)
         min_grad_idx = np.argmin(gradients)
         suggested_lr = lrs[min_grad_idx]
-    except:
+    except Exception:
         # Fallback: 1/10th of the LR at minimum loss
         min_loss_idx = np.argmin(losses)
         suggested_lr = lrs[min_loss_idx] / 10
@@ -1187,7 +1187,7 @@ def run_lr_finder(
         ax2.set_title("Loss Gradient (steepest = best LR)", fontsize=12)
         ax2.legend(fontsize=10)
         ax2.grid(alpha=0.3)
-    except:
+    except Exception:
         ax2.text(0.5, 0.5, "Gradient plot unavailable", ha="center", va="center")
 
     plt.tight_layout()
@@ -2001,7 +2001,7 @@ def main():
     args = parser.parse_args()
 
     # ── Device ──
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
     print_cuda_diagnostics()
     seed_everything(args.seed)
     configure_runtime(device)

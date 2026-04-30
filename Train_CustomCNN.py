@@ -19,8 +19,12 @@
 # In[ ]:
 
 
-import wandb
-wandb.login()
+try:
+    import wandb
+    wandb.login(relogin=False)
+except Exception:
+    print("[WARN] wandb login failed. Continuing without wandb.")
+    wandb = None
 
 
 # In[ ]:
@@ -114,7 +118,7 @@ NUM_EPOCHS_PHASE2 = 25
 # In[ ]:
 
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 
 # --- Sanity Check ---
 print(f"Number of classes set to: {NUM_CLASSES} (Type: {type(NUM_CLASSES)})")
@@ -124,8 +128,7 @@ print(f"Using device: {device}")
 # In[ ]:
 
 
-# Initialize TensorBoard writer
-writer = SummaryWriter(f'runs/{MODEL_NAME}')
+# TensorBoard writer is created inside train_model(), not needed here.
 
 
 # The above cell extract the number of unique plants and number of unique diseases
@@ -136,9 +139,13 @@ writer = SummaryWriter(f'runs/{MODEL_NAME}')
 plants = []
 NumberOfDiseases = 0
 for plant in diseases:
-    if plant.split('__')[0] not in plants:
-        plants.append(plant.split('__')[0])
-    if plant.split('__')[1] != 'healthy':
+    # Handle both '__' and '___' delimiters in class names
+    parts = plant.split('___') if '___' in plant else plant.split('__')
+    plant_name = parts[0]
+    condition = parts[1] if len(parts) > 1 else 'unknown'
+    if plant_name not in plants:
+        plants.append(plant_name)
+    if condition != 'healthy':
         NumberOfDiseases += 1
 
 
@@ -217,7 +224,7 @@ print(f"There are {n_train} images for training")
 # In[ ]:
 
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 print(f"Using device: {device}")
 print(f"PyTorch Version: {torch.__version__}")
 if torch.cuda.is_available():
@@ -278,9 +285,10 @@ class ChannelAttention(nn.Module):
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
         self.max_pool = nn.AdaptiveMaxPool2d(1)
         # Use 1x1 convolutions as a shared MLP
-        self.fc = nn.Sequential(nn.Conv2d(in_planes, in_planes // ratio, 1, bias=False),
+        reduced = max(in_planes // ratio, 1)
+        self.fc = nn.Sequential(nn.Conv2d(in_planes, reduced, 1, bias=False),
                                nn.SiLU(),
-                               nn.Conv2d(in_planes // ratio, in_planes, 1, bias=False))
+                               nn.Conv2d(reduced, in_planes, 1, bias=False))
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x):
@@ -352,7 +360,7 @@ class SOTA_ResidualBlock(nn.Module):
         return out
 
 class SOTA_CustomCNN(nn.Module):
-    def __init__(self, block, num_blocks, num_classes=116, sd_probs=None):
+    def __init__(self, block, num_blocks, num_classes, sd_probs=None):
         super(SOTA_CustomCNN, self).__init__()
         self.in_channels = 64
         if sd_probs is None:
@@ -408,6 +416,17 @@ sd_probs = [x.item() for x in torch.linspace(0, 0.1, 4)]
 # ✨ Use the new, clear class name ✨
 model = SOTA_CustomCNN(SOTA_ResidualBlock, [2, 2, 2, 2], num_classes=NUM_CLASSES, sd_probs=sd_probs)
 
+# Generate model summary BEFORE compilation (torchsummary can't inspect compiled models)
+print(f"--- Model Summary for {MODEL_NAME} ---")
+summary_str = io.StringIO()
+with contextlib.redirect_stdout(summary_str):
+    summary(model, input_size=(3, IMAGE_SIZE_PHASE2, IMAGE_SIZE_PHASE2), device="cpu")
+model_summary = summary_str.getvalue()
+with open(os.path.join(RESULTS_DIR, "model_summary.txt"), "w") as f:
+    f.write(model_summary)
+print("Model summary saved to model_summary.txt")
+print("-" * 70)
+
 print("\n--- Attempting Model Compilation ---")
 if int(torch.__version__.split('.')[0]) >= 2:
     if platform.system() == "Windows":
@@ -421,18 +440,6 @@ if int(torch.__version__.split('.')[0]) >= 2:
             print(f"Model compilation failed: {e}. Continuing without compilation.")
 else:
     print(f"PyTorch version {torch.__version__} is less than 2.0. Skipping torch.compile.")
-
-
-
-print(f"--- Model Summary for {MODEL_NAME} (before compilation) ---")
-summary_str = io.StringIO()
-with contextlib.redirect_stdout(summary_str):
-    summary(model, input_size=(3, IMAGE_SIZE_PHASE2, IMAGE_SIZE_PHASE2), device="cpu") # Use CPU for summary
-model_summary = summary_str.getvalue()
-with open(os.path.join(RESULTS_DIR, "model_summary.txt"), "w") as f:
-    f.write(model_summary)
-print("Model summary saved to model_summary.txt")
-print("-" * 70)
 
 
 
@@ -599,6 +606,7 @@ def train_model(model, criterion, optimizer, scheduler,
             print("Starting a new training stage.")
 
     # --- Main Training Loop ---
+    epochs_no_improve = 0
     for epoch in range(start_epoch, num_epochs):
         print(f'Epoch {epoch+1}/{num_epochs}'); print('-' * 10)
 
@@ -636,7 +644,8 @@ def train_model(model, criterion, optimizer, scheduler,
         history['train_acc'].append(epoch_train_acc)
         writer.add_scalar('Loss/train', epoch_train_loss, epoch)
         writer.add_scalar('Accuracy/train', epoch_train_acc, epoch)
-        wandb.log({"Epoch": epoch, "Train Loss": epoch_train_loss, "Train Acc": epoch_train_acc})
+        if wandb is not None:
+            wandb.log({"Epoch": epoch, "Train Loss": epoch_train_loss, "Train Acc": epoch_train_acc})
         print(f'Train Loss: {epoch_train_loss:.4f} Acc: {epoch_train_acc:.4f}')
 
         # ======================== 2. VALIDATION PHASE ========================
@@ -664,7 +673,8 @@ def train_model(model, criterion, optimizer, scheduler,
         current_lr = optimizer.param_groups[0]['lr']
         history['lrs'].append(current_lr)
         writer.add_scalar('Learning_Rate', current_lr, epoch)
-        wandb.log({"Epoch": epoch, "Val Loss": epoch_val_loss, "Val Acc": epoch_val_acc, "Learning Rate": current_lr})
+        if wandb is not None:
+            wandb.log({"Epoch": epoch, "Val Loss": epoch_val_loss, "Val Acc": epoch_val_acc, "Learning Rate": current_lr})
         print(f'Val Loss: {epoch_val_loss:.4f} Acc: {epoch_val_acc:.4f}')
 
         if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
@@ -1078,7 +1088,7 @@ class GradCAM:
         self.gradients = None
         self.activations = None
         target_layer.register_forward_hook(self.forward_hook)
-        target_layer.register_backward_hook(self.backward_hook)
+        target_layer.register_full_backward_hook(self.backward_hook)
 
     def forward_hook(self, module, inp, out):
         self.activations = out.detach()
@@ -1152,33 +1162,33 @@ def plot_combined_history_save(history1, history2, model_name, save_path):
     ax2.legend()
 
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
-    plt.show()
-   
+    plt.savefig(save_path, bbox_inches='tight')
+    print(f"Combined history plot saved to {save_path}")
+    plt.close()
 
     # --- Learning Rate Plot ---
     if full_history['lrs']:
+        lr_save_path = save_path.replace('.png', '_lr.png') if isinstance(save_path, str) else str(save_path).replace('.png', '_lr.png')
         plt.figure(figsize=(15, 5))
         plt.plot(full_history['lrs'])
         plt.title('Learning Rate Schedule (per batch)', fontsize=14)
         plt.xlabel('Batch # (cumulative)')
         plt.ylabel('Learning Rate')
         plt.grid(True, linestyle='--', alpha=0.6)
-        # Add a vertical line for the phase transition
         num_batches_phase1 = len(history1.get('lrs', []))
         plt.axvline(x=num_batches_phase1, color='grey', linestyle='--', linewidth=2, label='Phase 1/2 Transition')
         plt.legend()
-        plt.show()
-    
-    plt.savefig(save_path, bbox_inches='tight')
-    print(f"Combined history plot saved to {save_path}")
-    plt.close() 
+        plt.savefig(lr_save_path, bbox_inches='tight')
+        plt.close() 
 
 
     
 def visualize_gradcam(model, dataloader, class_names, device, n=3):
+    # Unwrap compiled model if needed
+    raw_model = model._orig_mod if hasattr(model, '_orig_mod') else model
     # Pick the last residual layer for Grad-CAM
-    target_layer = model.layer4[-1].bn2
-    gradcam = GradCAM(model, target_layer)
+    target_layer = raw_model.layer4[-1].bn2
+    gradcam = GradCAM(raw_model, target_layer)
 
     mean = torch.tensor([0.485, 0.456, 0.406]).view(3,1,1)
     std = torch.tensor([0.229, 0.224, 0.225]).view(3,1,1)
