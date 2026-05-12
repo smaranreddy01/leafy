@@ -46,6 +46,6 @@ This gives you a reproducible curated taxonomy without touching the original `da
 1. Audit raw data with `python data_preparation/dataset_audit.py --data-dir ./data`
 2. Clean corrupt files with `python data_preparation/clean_dataset.py --data-dir ./data --delete`
 3. Build curated raw data with `python data_preparation/curate_dataset.py --source-data-dir ./data --output-dir ./data_curated --overwrite`
-4. Create splits with `python data_preparation/prepare_dataset.py --source-data-dir ./data_curated --output-dir ./new_data_curated --overwrite`
+4. Create splits with `python data_preparation/prepare_dataset.py --source-data-dir ./data_curated --output-dir ./data_split --overwrite`
 
 This is safer than deleting folders in-place and makes the training dataset state reproducible.

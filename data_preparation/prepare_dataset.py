@@ -19,7 +19,7 @@ def parse_args():
         help="Folder with one subdirectory per class",
     )
     parser.add_argument(
-        "--output-dir", default="./new_data", help="Destination for the split dataset"
+        "--output-dir", default="./data_split", help="Destination for the split dataset"
     )
     parser.add_argument(
         "--train-ratio", type=float, default=0.80, help="Training split ratio"

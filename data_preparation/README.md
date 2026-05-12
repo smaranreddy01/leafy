@@ -83,8 +83,8 @@ The curation config (`configs/dataset_curation/default_leafy_curation.json`) def
 
 ## Dropping additional classes
 
-After auditing, if you see classes with very few images, you can permanently delete them from the raw data before splitting:
+After auditing, prefer dropping extra classes through a curation config instead of deleting raw data in-place. Add the folder names to `drop_classes` in a JSON config, then run:
 
-```bash
-rm -rf ./data/ClassNameToDelete
+```powershell
+python data_preparation\curate_dataset.py --source-data-dir .\data --output-dir .\data_curated --config .\configs\dataset_curation\default_leafy_curation.json --overwrite
 ```

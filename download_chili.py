@@ -4,11 +4,11 @@ import kagglehub
 
 # The specific Chili classes we want
 CHILI_CLASSES = [
-    "Chili___healthy",
-    "Chili___leaf curl",
-    "Chili___leaf spot",
-    "Chili___whitefly",
-    "Chili___yellowish"
+    "Chili__healthy",
+    "Chili__leaf curl",
+    "Chili__leaf spot",
+    "Chili__whitefly",
+    "Chili__yellowish",
 ]
 
 DATASET_HANDLE = "ayyappaswamythati/plant-disease-classification-training-dataset"

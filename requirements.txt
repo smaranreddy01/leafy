@@ -14,3 +14,4 @@ torch-lr-finder
 onnx
 onnxscript
 scipy
+kagglehub

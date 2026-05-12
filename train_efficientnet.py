@@ -929,15 +929,18 @@ def soft_mix_accuracy(preds, targets_a, targets_b, lam):
 # ======================================================================
 
 
-def build_model(architecture, num_classes, device):
+def build_model(architecture, num_classes, device, pretrained=False, freeze_backbone=False):
     """Build a supported torchvision backbone with a task-specific classifier head."""
     spec = get_architecture_spec(architecture)
-    print(f"\n  Loading {spec['label']} (ImageNet pretrained)...")
-    model = spec["builder"](weights=spec["weights"])
+    weights = spec["weights"] if pretrained else None
+    source = "ImageNet pretrained weights" if pretrained else "random initialization"
+    print(f"\n  Loading {spec['label']} ({source})...")
+    model = spec["builder"](weights=weights)
 
-    # Freeze backbone
+    # Freezing only makes sense for transfer learning. From-scratch training keeps
+    # the backbone trainable from the first epoch.
     for param in model.features.parameters():
-        param.requires_grad = False
+        param.requires_grad = not freeze_backbone
 
     if architecture in {"efficientnet_v2_s", "efficientnet_b0"}:
         in_features = model.classifier[1].in_features
@@ -1870,7 +1873,14 @@ def save_classification_report(labels, preds, class_names, save_path, wandb_run=
 
 
 def export_model(
-    model, architecture, class_names, num_classes, image_size, dirs, device
+    model,
+    architecture,
+    class_names,
+    num_classes,
+    image_size,
+    dirs,
+    device,
+    pretrained_imagenet=False,
 ):
     """Export to PTH + ONNX."""
     raw = model._orig_mod if hasattr(model, "_orig_mod") else model
@@ -1886,6 +1896,7 @@ def export_model(
             "num_classes": num_classes,
             "architecture": architecture,
             "image_size": image_size,
+            "pretrained_imagenet": pretrained_imagenet,
         },
         pth_path,
     )
@@ -1923,10 +1934,15 @@ def export_model(
 def main():
     parser = argparse.ArgumentParser(description="🌿 Leafy Plant Disease Training")
     parser.add_argument("--dry-run", action="store_true", help="Quick 1-epoch test")
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Laptop-friendly demo run: small images, tiny batches, 1+2 epochs, no LR finder",
+    )
     parser.add_argument("--colab", action="store_true", help="Colab T4 profile")
     parser.add_argument("--no-wandb", action="store_true", help="Disable W&B")
     parser.add_argument(
-        "--data-dir", default="./new_data", help="Path to train/val/test splits"
+        "--data-dir", default="./data_split", help="Path to train/val/test splits"
     )
     parser.add_argument(
         "--architecture",
@@ -1940,6 +1956,17 @@ def main():
         help="Optional output directory (default: architecture-specific folder)",
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument(
+        "--device",
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Device to use. 'cpu' is safest for Windows demos; 'cuda' requires a CUDA PyTorch build.",
+    )
+    parser.add_argument(
+        "--pretrained-imagenet",
+        action="store_true",
+        help="Use torchvision ImageNet weights. Requires internet/cache and is optional.",
+    )
     parser.add_argument(
         "--run-type",
         default="auto",
@@ -1988,6 +2015,17 @@ def main():
         "--num-workers", type=int, default=None, help="Custom dataloader worker count"
     )
     parser.add_argument(
+        "--s1-epochs", type=int, default=None, help="Override Stage 1 epoch count"
+    )
+    parser.add_argument(
+        "--s2-epochs", type=int, default=None, help="Override Stage 2 epoch count"
+    )
+    parser.add_argument(
+        "--skip-lr-finder",
+        action="store_true",
+        help="Skip LR finder and use conservative default learning rates",
+    )
+    parser.add_argument(
         "--resume",
         action="store_true",
         help="Resume from Stage 2 using saved Stage 1 checkpoint",
@@ -2001,7 +2039,20 @@ def main():
     args = parser.parse_args()
 
     # ── Device ──
-    device = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+    if args.device == "cpu":
+        device = torch.device("cpu")
+    elif args.device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA was requested with --device cuda, but PyTorch cannot see a CUDA GPU."
+            )
+        device = torch.device("cuda")
+    else:
+        device = torch.device(
+            "cuda"
+            if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available() else "cpu"
+        )
     print_cuda_diagnostics()
     seed_everything(args.seed)
     configure_runtime(device)
@@ -2039,8 +2090,17 @@ def main():
     accum_steps_s2 = hardware["accum_steps_s2"]
     s1_img_size = hardware["s1_img_size"]
     s2_img_size = hardware["s2_img_size"]
-    s1_epochs = 1 if args.dry_run else 8
-    s2_epochs = 1 if args.dry_run else 60
+    if args.demo:
+        s1_batch = args.s1_batch or min(s1_batch, 8)
+        s2_batch = args.s2_batch or min(s2_batch, 4)
+        accum_steps_s1 = args.accum_steps_s1 or 1
+        accum_steps_s2 = args.accum_steps_s2 or 1
+        s1_img_size = args.s1_img_size or 160
+        s2_img_size = args.s2_img_size or 192
+        num_workers = args.num_workers if args.num_workers is not None else 0
+
+    s1_epochs = args.s1_epochs if args.s1_epochs is not None else (1 if args.dry_run or args.demo else 8)
+    s2_epochs = args.s2_epochs if args.s2_epochs is not None else (1 if args.dry_run else 2 if args.demo else 60)
     patience_s1 = 999 if args.dry_run else 10
     patience_s2 = 999 if args.dry_run else 12
     ens_beta = 0.999
@@ -2054,11 +2114,14 @@ def main():
     s1_final_mixup_prob = 0.15
     s2_mixup_prob = 0.15
     s2_final_mixup_prob = 0.0
-    train_eval_max_samples = 4096 if args.dry_run else 6144
+    train_eval_max_samples = 512 if args.demo else 4096 if args.dry_run else 6144
 
     print(f"\n  ⚙️  CONFIG (auto-configured)")
     print(f"  {'─' * 40}")
     print(f"  Architecture:  {architecture_spec['label']}")
+    print(
+        f"  Initial weights: {'ImageNet' if args.pretrained_imagenet else 'random / train from scratch'}"
+    )
     print(f"  Run type:      {hardware['run_type']}")
     print(f"  Hardware:      {hardware['name']}")
     print(
@@ -2116,7 +2179,13 @@ def main():
             sys.exit(1)
 
         # Build model and load Stage 1 weights
-        model = build_model(args.architecture, num_classes, device)
+        model = build_model(
+            args.architecture,
+            num_classes,
+            device,
+            pretrained=args.pretrained_imagenet,
+            freeze_backbone=args.pretrained_imagenet,
+        )
         checkpoint = torch.load(
             s1_checkpoint_path, map_location=device, weights_only=False
         )
@@ -2235,7 +2304,13 @@ def main():
         )
 
         # Model
-        model = build_model(args.architecture, num_classes, device)
+        model = build_model(
+            args.architecture,
+            num_classes,
+            device,
+            pretrained=args.pretrained_imagenet,
+            freeze_backbone=args.pretrained_imagenet,
+        )
         model = try_compile(model)
 
         # Loss — Focal Loss (better than CE for imbalanced data)
@@ -2245,21 +2320,25 @@ def main():
             label_smoothing=s1_label_smoothing,
         )
 
-        # ── LR Finder for Stage 1 ──
-        suggested_lr_s1 = run_lr_finder(
-            model,
-            dataloaders["train"],
-            criterion,
-            device,
-            save_path=dirs["images"] / "lr_finder_stage1.png",
-            num_iter=min(200, len(dataloaders["train"])),
-        )
+        # LR Finder for Stage 1
+        if args.skip_lr_finder or args.demo:
+            suggested_lr_s1 = 1e-3
+            print(f"  LR Finder skipped for Stage 1. Using LR={suggested_lr_s1:.2e}")
+        else:
+            suggested_lr_s1 = run_lr_finder(
+                model,
+                dataloaders["train"],
+                criterion,
+                device,
+                save_path=dirs["images"] / "lr_finder_stage1.png",
+                num_iter=min(200, len(dataloaders["train"])),
+            )
 
         # Optimizer — exclude BN/bias from weight decay
         optimizer = optim.AdamW(
             get_param_groups_no_decay(model, suggested_lr_s1, weight_decay),
         )
-        steps_per_epoch_s1 = len(dataloaders["train"]) // accum_steps_s1
+        steps_per_epoch_s1 = max(1, len(dataloaders["train"]) // accum_steps_s1)
         scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
             optimizer,
             T_0=steps_per_epoch_s1 * 2,
@@ -2394,15 +2473,19 @@ def main():
         label_smoothing=s2_label_smoothing,
     )
 
-    # ── LR Finder for Stage 2 (discriminative LR) ──
-    suggested_lr_s2 = run_lr_finder(
-        model,
-        dataloaders["train"],
-        criterion,
-        device,
-        save_path=dirs["images"] / "lr_finder_stage2.png",
-        num_iter=min(200, len(dataloaders["train"])),
-    )
+    # LR Finder for Stage 2 (discriminative LR)
+    if args.skip_lr_finder or args.demo:
+        suggested_lr_s2 = 3e-4 if not args.pretrained_imagenet else 1e-4
+        print(f"  LR Finder skipped for Stage 2. Using LR={suggested_lr_s2:.2e}")
+    else:
+        suggested_lr_s2 = run_lr_finder(
+            model,
+            dataloaders["train"],
+            criterion,
+            device,
+            save_path=dirs["images"] / "lr_finder_stage2.png",
+            num_iter=min(200, len(dataloaders["train"])),
+        )
 
     # Discriminative LR: keep the backbone more conservative during full fine-tuning.
     lr_head = suggested_lr_s2
@@ -2417,7 +2500,7 @@ def main():
 
     # Warmup (5 epochs) → smooth CosineAnnealingLR — prevents catastrophic forgetting
     # when backbone is suddenly unfrozen; smooth decay is more stable than warm restarts.
-    warmup_epochs = 5
+    warmup_epochs = min(5, max(1, s2_epochs // 3))
     warmup_scheduler = optim.lr_scheduler.LinearLR(
         optimizer,
         start_factor=0.1,
@@ -2426,7 +2509,7 @@ def main():
     )
     cosine_scheduler = optim.lr_scheduler.CosineAnnealingLR(
         optimizer,
-        T_max=s2_epochs - warmup_epochs,
+        T_max=max(1, s2_epochs - warmup_epochs),
         eta_min=1e-7,
     )
     scheduler = optim.lr_scheduler.SequentialLR(
@@ -2435,7 +2518,7 @@ def main():
         milestones=[warmup_epochs],
     )
     print(
-        f"  Scheduler: LinearWarmup({warmup_epochs}ep) → CosineAnnealing({s2_epochs - warmup_epochs}ep)"
+        f"  Scheduler: LinearWarmup({warmup_epochs}ep) -> CosineAnnealing({max(1, s2_epochs - warmup_epochs)}ep)"
     )
 
     if wandb_run and WANDB_AVAILABLE:
@@ -2546,7 +2629,14 @@ def main():
     print("═" * 60)
 
     export_model(
-        model, args.architecture, class_names, num_classes, s2_img_size, dirs, device
+        model,
+        args.architecture,
+        class_names,
+        num_classes,
+        s2_img_size,
+        dirs,
+        device,
+        pretrained_imagenet=args.pretrained_imagenet,
     )
 
     # Save inference config (everything needed to reload)
@@ -2557,6 +2647,7 @@ def main():
         "mean": dataset_mean,
         "std": dataset_std,
         "class_names": class_names,
+        "pretrained_imagenet": args.pretrained_imagenet,
     }
     config_path = dirs["models"] / "inference_config.json"
     with open(config_path, "w") as f:
